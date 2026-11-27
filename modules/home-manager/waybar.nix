@@ -375,23 +375,24 @@ in
 
       # Notification center: left-click opens panel, right-click toggles Do Not Disturb
       "custom/notification" = {
-        exec = "${swayncClient} -swb";
-        return-type = "json";
-        escape = true;
         tooltip = false;
         format = "{icon}";
         format-icons = {
+          notification = "󰂚<span foreground='#${config.lib.stylix.colors.base08}'><sup></sup></span>";
           none = "󰂚";
-          notification = "󱅫";
+          dnd-notification = "󰂛<span foreground='#${config.lib.stylix.colors.base08}'><sup></sup></span>";
           dnd-none = "󰂛";
-          dnd-notification = "󰂛";
+          inhibited-notification = "󰂚<span foreground='#${config.lib.stylix.colors.base08}'><sup></sup></span>";
           inhibited-none = "󰂚";
-          inhibited-notification = "󱅫";
+          dnd-inhibited-notification = "󰂛<span foreground='#${config.lib.stylix.colors.base08}'><sup></sup></span>";
           dnd-inhibited-none = "󰂛";
-          dnd-inhibited-notification = "󰂛";
         };
+        return-type = "json";
+        exec = "${swayncClient} -swb";
         on-click = "${swayncClient} -t -sw";
         on-click-right = "${swayncClient} -d -sw";
+        escape = true;
+        restart-interval = 1;
       };
 
       # Power menu

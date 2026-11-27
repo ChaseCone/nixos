@@ -32,6 +32,9 @@
   # Fingerprint
   services.fprintd.enable = true;
 
+  # Phone
+  programs.kdeconnect.enable = true;   # also opens the firewall ports it needs
+
   # Face unlock (Windows Hello style)
   services.howdy = {
     enable = true;

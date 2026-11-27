@@ -38,7 +38,7 @@ hl.on("hyprland.start", function ()
   hl.exec_cmd("fusermount3 -uz $HOME/.gvfs 2>/dev/null; rmdir $HOME/.gvfs 2>/dev/null")
   hl.exec_cmd("hyprpaper")
   if os.getenv("LOCK_ON_START") then hl.exec_cmd("hyprlock") end
-  hl.exec_cmd("waybar & hypridle & swaync & polkit-agent")
+  hl.exec_cmd("waybar & hypridle & swaync & polkit-agent & kdeconnectd")
 end)
 
 
@@ -365,10 +365,10 @@ hl.window_rule({
 -- Waybar popups (network, audio, etc.): float under the bar, top right
 hl.window_rule({
     name  = "waybar-popups",
-        match = { class = "waybar-popup-.*" },
+    match = { class = "waybar-popup-.*" },
 
     float = true,
-    size  = "900 550",
+    size  = "1000 650",
     move  = "monitor_w-window_w-15 55",
 })
 
@@ -379,6 +379,7 @@ hl.layer_rule({
     blur  = true,
     ignore_alpha = 0.5,
 })
+hl.layer_rule({ name = "blur-swaync", match = { namespace = "^swaync-.*" }, blur = true, ignore_alpha = 0.5 })
 
 --Load per host overrides
 local host = os.getenv("HOME") .. "/.config/hypr/host.lua"

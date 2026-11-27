@@ -26,7 +26,15 @@
     discord
     prismlauncher
     bitwarden-desktop
+    ungoogled-chromium
   ];
+
+  xdg.desktopEntries.google-messages = {
+    name = "Messages";
+    exec = "chromium --app=https://messages.google.com/web --class=google-messages";
+    icon = "google-messages";
+    categories = [ "Network" "Chat" ];
+  };
 
  programs.vscodium.enable = true;
 

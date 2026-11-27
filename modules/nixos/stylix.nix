@@ -6,6 +6,7 @@
     polarity = "dark";
     base16Scheme = "${pkgs.base16-schemes}/share/themes/nord.yaml";
     image = ../../wallpapers/73.png;
+    targets.qt.enable = true;
 
     fonts = {
       monospace = {
