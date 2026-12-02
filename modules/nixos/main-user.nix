@@ -31,7 +31,7 @@ in
       isNormalUser = true;
       initialPassword = "password";
       description = cfg.fullName;
-      extraGroups = [ "wheel" ] ++ cfg.extraGroups;
+      extraGroups = [ "wheel" "docker" ] ++ cfg.extraGroups;
     };
   };
 }

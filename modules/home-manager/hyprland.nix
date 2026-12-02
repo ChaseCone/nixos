@@ -18,6 +18,62 @@ let
   lockMedia = pkgs.writeShellScript "lock-media" ''
     ${pkgs.playerctl}/bin/playerctl metadata --format '󰎆  {{artist}} — {{title}}' 2>/dev/null
   '';
+
+    screensaverArt = pkgs.writeText "nixos-logo.txt" ''
+              ▗▄▄▄       ▗▄▄▄▄    ▄▄▄▖
+              ▜███▙       ▜███▙  ▟███▛
+               ▜███▙       ▜███▙▟███▛
+                ▜███▙       ▜██████▛
+         ▟█████████████████▙ ▜████▛     ▟▙
+        ▟███████████████████▙ ▜███▙    ▟██▙
+               ▄▄▄▄▖           ▜███▙  ▟███▛
+              ▟███▛             ▜██▛ ▟███▛
+             ▟███▛               ▜▛ ▟███▛
+    ▟███████████▛                  ▟██████████▙
+    ▜██████████▛                  ▟███████████▛
+          ▟███▛ ▟▙               ▟███▛
+         ▟███▛ ▟██▙             ▟███▛
+        ▟███▛  ▜███▙           ▝▀▀▀▀
+        ▜██▛    ▜███▙ ▜██████████████████▛
+         ▜▛     ▟████▙ ▜████████████████▛
+               ▟██████▙       ▜███▙
+              ▟███▛▜███▙       ▜███▙
+             ▟███▛  ▜███▙       ▜███▙
+             ▝▀▀▀    ▀▀▀▀▘       ▀▀▀▘
+  '';
+
+  screensaver = pkgs.writeShellScriptBin "screensaver" ''
+    printf '\033[?25l'
+    trap 'printf "\033[?1003l\033[?1000l\033[?25h"' EXIT
+
+    ( while true; do
+        clear
+        ${pkgs.terminaltexteffects}/bin/tte -i ${screensaverArt} \
+          --frame-rate 120 \
+          --canvas-width 0 --canvas-height $(($(tput lines) - 1)) \
+          --anchor-canvas c --anchor-text c \
+          --random-effect --no-eol --no-restore-cursor
+        sleep 3
+      done ) &
+
+    # Ignore the cursor jump when the window opens, then exit on any key, click or mouse movement
+    sleep 1
+    printf '\033[?1000h\033[?1003h'
+    while read -rsn1 -t 0.05; do :; done
+    if ! read -rsn1 -t 150; then
+      setsid -f hyprlock
+      setsid -f sh -c 'sleep 600; pidof hyprlock >/dev/null && systemctl suspend'
+    fi
+  '';
+
+  screensaverLaunch = pkgs.writeShellScriptBin "screensaver-launch" ''
+    pgrep -x hyprlock >/dev/null && exit 0
+    pgrep -f "class screensaver" >/dev/null && exit 0
+    exec alacritty --class screensaver -o font.size=18 -o window.opacity=1.0 \
+      -o window.padding.x=0 -o window.padding.y=0 -o window.dynamic_padding=false \
+      -e ${screensaver}/bin/screensaver
+  '';
+
 in
 {
   # Hyprland config (shared) + generated Stylix colours
@@ -28,6 +84,8 @@ in
       accent = "${base0D}", accent2 = "${base0E}", urgent = "${base08}"
     }
   '';
+
+  home.packages = [ screensaverLaunch pkgs.brightnessctl ];
 
   services.hyprpaper.enable = true;
 
@@ -131,7 +189,7 @@ in
   };
 
   # Idle: lock after 5 min, suspend after 15
-  services.hypridle = {
+    services.hypridle = {
     enable = true;
     settings = {
       general = {
@@ -139,11 +197,20 @@ in
         before_sleep_cmd = "loginctl lock-session";
       };
       listener = [
-        { timeout = 300; on-timeout = "loginctl lock-session"; }
-        { timeout = 900; on-timeout = "systemctl suspend"; }
+        {
+          timeout = 150;
+          on-timeout = "screensaver-launch";
+        }
+        {
+          timeout = 300;
+          on-timeout = "pidof hyprlock || hyprlock";
+        }
+        {
+          timeout = 750;
+          on-timeout = "systemctl suspend";
+        }
       ];
     };
   };
 
-  programs.fuzzel.enable = true;
 }

@@ -151,6 +151,8 @@ services.udev.extraRules = ''
     gui.enable = true;   # the Mullvad VPN app
   };
 
+  virtualisation.docker.enable = true;
+
   # File manager
   programs.thunar = { 
     enable = true;
@@ -171,6 +173,7 @@ services.udev.extraRules = ''
     wget
     git
     usbutils
+    file-roller
   ];
 
   # Some programs need SUID wrappers, can be configured further or are

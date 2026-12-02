@@ -1,90 +1,85 @@
 { config, pkgs, ... }:
 
 let
-  colors = config.lib.stylix.colors;
+  c = config.lib.stylix.colors;
+  font = config.stylix.fonts.monospace.name;
 
-  # Shows an icon only while the NVIDIA GPU is awake.
-  # Finds the GPU by vendor ID, so nothing is hardcoded per machine.
-  gpuStatus = pkgs.writeShellScript "waybar-gpu" ''
+  # ---------- Popups ----------
+  # Clicking a module opens a floating terminal; clicking again closes it
+  popupToggle = pkgs.writeShellScript "waybar-popup" ''
+    name="$1"; shift
+    class="waybar-popup-$name"
+    if pgrep -f -- "--class $class" >/dev/null; then
+      pkill -f -- "--class $class"
+    else
+      pkill -f -- "--class waybar-popup-"
+      exec alacritty --class "$class" -e "$@"
+    fi
+  '';
+  popup = name: cmd: "${popupToggle} ${name} ${cmd}";
+
+  swayncClient = "${pkgs.swaynotificationcenter}/bin/swaync-client";
+
+  # ---------- NVIDIA GPU (icon only while awake) ----------
+  gpuStatus = pkgs.writeShellScript "gpu-status" ''
+    status=suspended
     for d in /sys/bus/pci/devices/*; do
-      if [ "$(cat $d/vendor)" = "0x10de" ] && grep -q '^0x03' $d/class; then
-        if [ "$(cat $d/power/runtime_status)" = "active" ]; then
-          echo '{"text":"󰢮","tooltip":"NVIDIA GPU: awake","class":"active"}'
-        else
-          echo '{"text":""}'
-        fi
-        exit
+      if [ "$(cat "$d/vendor")" = "0x10de" ] && grep -q '^0x03' "$d/class"; then
+        status=$(cat "$d/power/runtime_status"); break
       fi
     done
-    echo '{"text":""}'
+    if [ "$status" = "active" ]; then
+      echo '{"text":"󰢮","tooltip":"NVIDIA GPU active","class":"active"}'
+    else
+      echo '{"text":"","tooltip":"NVIDIA GPU sleeping","class":"suspended"}'
+    fi
   '';
 
-  # VPN status: shown in green when Tailscale, NetBird or Mullvad is up, hidden otherwise
-  vpnStatus = pkgs.writeShellScript "waybar-vpn" ''
-    ip4() { ${pkgs.iproute2}/bin/ip -4 -o addr show dev "$1" 2>/dev/null | ${pkgs.gawk}/bin/awk '{print $4}' | cut -d/ -f1; }
-    ts=$(ip4 tailscale0)
-    nb=$(ip4 wt0)
-    mv=$(ip4 wg0-mullvad)
-
-    tip=""
-    add() { tip="''${tip:+$tip\n}$1"; }
-    [ -n "$ts" ] && add "Tailscale: $ts"
-    [ -n "$nb" ] && add "NetBird: $nb"
-    if [ -n "$mv" ]; then
-      loc=$(mullvad status 2>/dev/null | head -n1)
-      add "Mullvad: ''${loc:-connected}"
-    fi
-
-    if [ -n "$tip" ]; then
-      echo "{\"text\":\"󰦝\",\"tooltip\":\"$tip\",\"class\":\"connected\"}"
+  # ---------- VPN (hidden when none connected) ----------
+  vpnStatus = pkgs.writeShellScript "vpn-status" ''
+    up() { ip -4 addr show "$1" 2>/dev/null | grep -q inet; }
+    t=""
+    up tailscale0 && t="$t󰖂 Tailscale\n"
+    up wt0 && t="$t󰖂 NetBird\n"
+    up wg0-mullvad && t="$t󰖂 Mullvad: $(mullvad status 2>/dev/null | head -1)\n"
+    if [ -n "$t" ]; then
+      printf '{"text":"󰦝","tooltip":"%s","class":"connected"}\n' "''${t%\\n}"
     else
       echo '{"text":""}'
     fi
   '';
 
-  # Full VPN status for the popup
   vpnInfo = pkgs.writeShellScript "vpn-info" ''
-    echo "── Tailscale ──"
-    tailscale status 2>&1
-    echo
-    echo "── NetBird ──"
-    netbird status 2>&1
-    echo
-    echo "── Mullvad ──"
-    mullvad status 2>&1
-    echo
-    read -n 1 -s -r -p "Press any key to close"
+    echo "== Tailscale =="; tailscale status 2>&1 | head -20; echo
+    echo "== NetBird =="; netbird status 2>&1 | head -20; echo
+    echo "== Mullvad =="; mullvad status -v 2>&1; echo
+    read -rsn1 -p "Press any key to close"
   '';
 
-  # Live typing speed over the last 10 seconds. Hidden when idle.
-  # Counts key presses only. Never reads which key.
-  wpmCounter = pkgs.writeShellScript "waybar-wpm" ''
-    log="''${XDG_RUNTIME_DIR:-/tmp}/waybar-wpm"
+  # ---------- Typing speed (hidden when idle) ----------
+  wpmCounter = pkgs.writeShellScript "wpm-counter" ''
+    log="''${XDG_RUNTIME_DIR:-/tmp}/wpm.log"
     : > "$log"
-    trap 'kill 0' EXIT
-
     ${pkgs.libinput}/bin/libinput debug-events 2>/dev/null \
       | ${pkgs.gawk}/bin/awk '/KEYBOARD_KEY/ && /pressed/ { print systime(); fflush() }' >> "$log" &
-
-    while true; do
+    trap 'kill $!' EXIT
+    while sleep 1; do
       now=$(date +%s)
-      count=$(${pkgs.gawk}/bin/awk -v t=$((now - 10)) '$1 >= t' "$log" | wc -l)
-      if [ "$count" -eq 0 ]; then
-        echo '{"text":""}'
-        : > "$log"
+      count=$(${pkgs.gawk}/bin/awk -v n="$now" '$1 > n - 10' "$log" | wc -l)
+      wpm=$(( count * 6 / 5 ))
+      if [ "$wpm" -gt 0 ]; then
+        printf '{"text":"󰌌 %s wpm"}\n' "$wpm"
       else
-        wpm=$(( count * 6 / 5 ))   # presses per 10s → per minute, 5 chars = 1 word
-        echo "{\"text\":\"󰌌 $wpm wpm\",\"class\":\"active\"}"
+        echo '{"text":""}'
       fi
-      sleep 1
     done
   '';
 
-  # Audio visualizer: real cava, piped into Waybar
-  cavaConfig = pkgs.writeText "waybar-cava.conf" ''
+  # ---------- Music visualizer ----------
+  cavaConfig = pkgs.writeText "cava-waybar.conf" ''
     [general]
-    framerate = 60
     bars = 16
+    framerate = 30
     autosens = 1
     sensitivity = 100
 
@@ -104,200 +99,202 @@ let
     noise_reduction = 77
   '';
 
-  # Each level 0–7 becomes a bar, with a Nord gradient (cyan → blue → purple).
-  # Silence (all zeros) prints an empty line, which hides the module.
-  span = color: char: "<span color='#${color}'>${char}</span>";
-  cavaAwk = pkgs.writeText "waybar-cava.awk" ''
-    BEGIN {
-      bar[0] = "${span colors.base0C "▁"}"
-      bar[1] = "${span colors.base0C "▂"}"
-      bar[2] = "${span colors.base0C "▃"}"
-      bar[3] = "${span colors.base0D "▄"}"
-      bar[4] = "${span colors.base0D "▅"}"
-      bar[5] = "${span colors.base0E "▆"}"
-      bar[6] = "${span colors.base0E "▇"}"
-      bar[7] = "${span colors.base0E "█"}"
-    }
+  cavaAwk = pkgs.writeText "cava.awk" ''
+    BEGIN { split("▁ ▂ ▃ ▄ ▅ ▆ ▇ █", b, " "); FS = ";" }
     {
-      gsub(/;/, "")
-      if ($0 ~ /^0+$/) { print ""; fflush(); next }
-      out = ""
-      for (i = 1; i <= length($0); i++) out = out bar[substr($0, i, 1)]
-      print out
+      n = 0
+      for (i = 1; i <= NF; i++) if ($i != "") n++
+      out = ""; nonzero = 0
+      for (i = 1; i <= n; i++) {
+        v = $i + 0
+        if (v > 0) nonzero = 1
+        col = (i <= n / 3) ? c1 : ((i <= 2 * n / 3) ? c2 : c3)
+        out = out "<span color='#" col "'>" b[v + 1] "</span>"
+      }
+      print (nonzero ? out : "")
       fflush()
     }
   '';
+
   visualizer = pkgs.writeShellScript "waybar-cava" ''
-    ${pkgs.cava}/bin/cava -p ${cavaConfig} | ${pkgs.gawk}/bin/awk -f ${cavaAwk}
+    ${pkgs.cava}/bin/cava -p ${cavaConfig} \
+      | ${pkgs.gawk}/bin/awk -v c1=${c.base0C} -v c2=${c.base0D} -v c3=${c.base0E} -f ${cavaAwk}
   '';
 
-  # nmtui with Nord-matching colours (uses the terminal's Stylix palette)
+  # ---------- Media controller popup ----------
+  mediaControl = pkgs.writeShellScript "media-control" ''
+    pc=${pkgs.playerctl}/bin/playerctl
+    rgb() { printf '\033[38;2;%s;%s;%sm' "$1" "$2" "$3"; }
+    blue=$(rgb ${c.base0D-rgb-r} ${c.base0D-rgb-g} ${c.base0D-rgb-b})
+    cyan=$(rgb ${c.base0C-rgb-r} ${c.base0C-rgb-g} ${c.base0C-rgb-b})
+    purple=$(rgb ${c.base0E-rgb-r} ${c.base0E-rgb-g} ${c.base0E-rgb-b})
+    grey=$(rgb ${c.base03-rgb-r} ${c.base03-rgb-g} ${c.base03-rgb-b})
+    white=$(rgb ${c.base06-rgb-r} ${c.base06-rgb-g} ${c.base06-rgb-b})
+    bold=$'\033[1m'; reset=$'\033[0m'
+    fmt() { printf '%d:%02d' $(($1 / 60)) $(($1 % 60)); }
+
+    printf '\033[?25l'
+    trap 'printf "\033[?25h"' EXIT
+
+        while true; do
+      status=$($pc status 2>/dev/null)
+      frame=$'\n'
+      if [ -z "$status" ]; then
+        frame+="   ''${grey}Nothing playing''${reset}"$'\n'
+      else
+        title=$($pc metadata title 2>/dev/null)
+        artist=$($pc metadata artist 2>/dev/null)
+        album=$($pc metadata album 2>/dev/null)
+        pos=$($pc position 2>/dev/null | cut -d. -f1); pos=''${pos:-0}
+        len=$($pc metadata mpris:length 2>/dev/null); len=$(( ''${len:-0} / 1000000 ))
+        vol=$($pc volume 2>/dev/null | awk '{printf "%d", $1 * 100}')
+        [ "$status" = "Playing" ] && icon="󰏤" || icon="󰐊"
+
+        width=40; filled=0
+        [ "$len" -gt 0 ] && filled=$(( pos * width / len ))
+        bar="''${cyan}$(printf '%*s' "$filled" "" | sed 's/ /━/g')''${grey}$(printf '%*s' $((width - filled)) "" | sed 's/ /─/g')''${reset}"
+
+        frame+="   ''${bold}''${white}''${title}''${reset}"$'\n'
+        frame+="   ''${blue}''${artist}''${reset}"$'\n'
+        frame+="   ''${grey}''${album}''${reset}"$'\n\n'
+        frame+="   $(fmt "$pos") $bar $(fmt "$len")"$'\n\n'
+        frame+="   ''${purple}󰒮   $icon   󰒭''${reset}      ''${grey}󰕾 ''${vol:-?}%''${reset}"$'\n'
+      fi
+      frame+=$'\n'"   ''${grey}space pause · n/p skip · +/- vol · q quit''${reset}"
+
+      # Jump to the top-left, overwrite each line, then clear anything left below
+      printf '\033[H%s\033[J' "''${frame//$'\n'/$'\033[K\n'}"
+
+      read -rsn1 -t 1 key
+      case "$key" in
+        " ") $pc play-pause ;;
+        n) $pc next ;;
+        p) $pc previous ;;
+        +|=) $pc volume 0.05+ ;;
+        -) $pc volume 0.05- ;;
+        q) exit 0 ;;
+      esac
+    done
+  '';
+
+  # ---------- Wi-Fi manager in Nord colours ----------
   nmtuiThemed = pkgs.writeShellScript "nmtui-themed" ''
-    export NEWT_COLORS='
-      root=lightgray,black
-      window=lightgray,black
-      border=blue,black
-      shadow=black,black
-      title=blue,black
-      textbox=lightgray,black
-      label=lightgray,black
-      listbox=lightgray,black
-      actlistbox=black,blue
-      sellistbox=blue,black
-      actsellistbox=black,blue
-      button=lightgray,black
-      actbutton=black,blue
-      compactbutton=lightgray,black
-      entry=lightgray,black
-      disentry=gray,black
-      checkbox=lightgray,black
-      actcheckbox=black,blue
-      helpline=lightgray,black
-      roottext=lightgray,black
-      emptyscale=,black
-      fullscale=,blue
-    '
+    export NEWT_COLORS='root=white,black window=white,black border=blue,black title=cyan,black button=black,blue actbutton=black,cyan listbox=white,black actlistbox=black,blue actsellistbox=black,cyan entry=white,black checkbox=white,black actcheckbox=black,cyan textbox=white,black'
     exec nmtui
   '';
 
-  # Power menu using fuzzel (themed by Stylix). Click again to close.
+  # ---------- Power menu ----------
   powerMenu = pkgs.writeShellScript "power-menu" ''
-    # Already open? Close it and stop.
-    if ${pkgs.procps}/bin/pkill -x fuzzel; then
-      exit 0
-    fi
-
-    # Close any other open popup
-    ${pkgs.procps}/bin/pkill -f -- "--class waybar-popup-"
-
-    choice=$(printf "󰌾  Lock\n󰍃  Log out\n󰤄  Suspend\n󰜉  Restart\n󰐥  Shut down" \
-      | fuzzel --dmenu --prompt "" --lines 5 --width 16 \
-          --anchor top-right --x-margin 10 --y-margin 50)
-
+    pkill -x fuzzel && exit 0
+    pkill -f -- "--class waybar-popup-"
+    choice=$(printf '%s\n' "󰌾  Lock" "󰍃  Log out" "󰤄  Suspend" "󰜉  Restart" "󰐥  Shut down" \
+      | fuzzel --dmenu --prompt "" --placeholder "Power" \
+          --anchor top-right --x-margin 10 --y-margin 50 --width 18 --lines 5)
     case "$choice" in
-      *Lock)        loginctl lock-session ;;
-      *"Log out")   hyprctl dispatch 'hl.dsp.exit()' ;;
-      *Suspend)     systemctl suspend ;;
-      *Restart)     systemctl reboot ;;
+      *Lock) hyprlock ;;
+      *"Log out") hyprctl dispatch 'hl.dsp.exit()' ;;
+      *Suspend) systemctl suspend ;;
+      *Restart) systemctl reboot ;;
       *"Shut down") systemctl poweroff ;;
     esac
   '';
-
-  # Toggle a floating popup: click once to open, again to close.
-  # Opening one closes any other popup that's open.
-  popupToggle = pkgs.writeShellScript "waybar-popup" ''
-    name="$1"; shift
-    if ${pkgs.procps}/bin/pkill -f -- "--class waybar-popup-$name"; then
-      exit 0
-    fi
-    ${pkgs.procps}/bin/pkill -f -- "--class waybar-popup-"
-    exec alacritty --class "waybar-popup-$name" -e "$@"
-  '';
-  popup = name: cmd: "${popupToggle} ${name} ${cmd}";
-
-  swayncClient = "${pkgs.swaynotificationcenter}/bin/swaync-client";
 in
 {
-  # System monitor (Stylix themes it automatically)
+  home.packages = with pkgs; [ wiremix batmon nvtopPackages.full playerctl cava ];
+
   programs.btop.enable = true;
 
   programs.waybar = {
     enable = true;
 
-    settings.main = {
+    settings.mainBar = {
       layer = "top";
       position = "top";
-
-      # Float off the screen edges
+      height = 24;
       margin-top = 6;
       margin-left = 10;
       margin-right = 10;
 
       modules-left = [ "hyprland/workspaces" ];
       modules-center = [ "custom/cava" "pulseaudio" "clock" "battery" "custom/wpm" ];
-      modules-right = [ "custom/gpu" "memory" "power-profiles-daemon" "custom/vpn" "network" "tray" "custom/notification" "custom/power" ];
+      modules-right = [
+        "custom/gpu" "memory" "power-profiles-daemon" "custom/vpn"
+        "network" "tray" "custom/notification" "custom/power"
+      ];
 
       "hyprland/workspaces" = {
-        persistent-workspaces = { "*" = 5; };  # always show 1–5
         format = "{id} {windows}";
-        format-window-separator = " ";
-        window-rewrite-default = "";       # icon for apps not listed below
+        persistent-workspaces."*" = 5;
+        show-special = true;
+        window-rewrite-default = "";
         window-rewrite = {
-          # Browsers
+          "class<Alacritty>" = "󰆍";
+          "class<zen.*>" = "󰖟";
           "class<firefox>" = "󰈹";
-          "class<chromium-browser|chromium|google-chrome>" = "󰊯";
-          "class<brave-browser>" = "󰖟";
-
-          # Terminals and editors
-          "class<Alacritty|kitty|foot|com.mitchellh.ghostty>" = "󰆍";
-          "class<codium|code|code-url-handler>" = "󰨞";
-          "class<nvim|neovide>" = "";
-          "class<obsidian>" = "󱓧";
-
-          # Files and documents
-          "class<thunar|org.gnome.Nautilus>" = "󰉋";
-          "class<org.pwmt.zathura|evince|org.gnome.Papers>" = "󰈦";
-          "class<libreoffice.*>" = "󰈙";
-          "class<imv|org.gnome.Loupe>" = "󰋩";
-
-          # Media
-          "class<[Ss]potify>" = "󰓇";
-          "class<mpv|vlc>" = "󰕼";
-          "class<com.github.iwalton3.jellyfin-media-player|org.jellyfin.JellyfinDesktop>" = "󰎁";
-          "class<com.obsproject.Studio>" = "󰑋";
-
-          # Gaming
+          "class<codium|VSCodium>" = "󰨞";
           "class<steam>" = "󰓓";
           "class<steam_app_.*>" = "󰊴";
-          "class<net.lutris.Lutris|lutris|heroic>" = "󰊴";
-          "class<org.prismlauncher.PrismLauncher|Minecraft.*>" = "󰍳";
-
-          # Chat and mail
-          "class<discord|vesktop|WebCord>" = "󰙯";
-          "class<org.telegram.desktop|telegram-desktop>" = "";
-          "class<signal|Signal>" = "󰭹";
-          "class<Slack>" = "󰒱";
-          "class<zoom>" = "󰕧";
-          "class<thunderbird>" = "󰇮";
-
-          # Creative and dev
-          "class<gimp.*|Gimp.*>" = "󰏘";
-          "class<blender>" = "󰂫";
-          "class<[Gg]odot.*>" = "";
-
-          # Security and system
-          "class<org.wireshark.Wireshark>" = "󰛳";
-          "class<org.keepassxc.KeePassXC|Bitwarden>" = "󰌋";
-          "class<virt-manager|.virt-manager-wrapped>" = "󰍹";
-          "class<org.qbittorrent.qBittorrent|transmission.*>" = "󰇚";
-          "class<Mullvad VPN|mullvad-vpn>" = "󰦝";
-
-          # Hide the bar's own popups
+          "class<[Ss]potify>" = "󰓇";
+          "class<discord|vesktop>" = "󰙯";
+          "class<thunar|Thunar>" = "󰉋";
+          "class<org.prismlauncher.PrismLauncher>" = "󰍳";
+          "class<Bitwarden>" = "󰞀";
+          "class<Mullvad VPN>" = "󰦝";
+          "class<org.kde.kdeconnect.*>" = "󰄜";
+          "class<chromium.*|google-messages>" = "󰍡";
+          "class<nvim>" = "";
           "class<waybar-popup-.*>" = "";
+          "class<screensaver>" = "";
         };
-        show-special = true;  # shows your Super+S scratchpad when it has windows
       };
 
-      # Audio visualizer (hidden when silent)
       "custom/cava" = {
         exec = "${visualizer}";
         format = "{}";
         tooltip = false;
+        on-click = popup "media" "${mediaControl}";
       };
 
-      # Typing speed
+      pulseaudio = {
+        format = "{icon} {volume}%";
+        format-muted = "󰝟 {volume}%";
+        format-icons.default = [ "󰕿" "󰖀" "󰕾" ];
+        on-click = popup "audio" "${pkgs.wiremix}/bin/wiremix";
+        on-click-right = "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle";
+      };
+
+      clock = {
+        format = "{:%a %b %d  %I:%M %p}";
+        tooltip-format = "<tt>{calendar}</tt>";
+        calendar = {
+          mode = "month";
+          format = {
+            months = "<span color='#${c.base0D}'><b>{}</b></span>";
+            weekdays = "<span color='#${c.base0C}'><b>{}</b></span>";
+            today = "<span color='#${c.base08}'><b><u>{}</u></b></span>";
+          };
+        };
+        actions = {
+          on-click-right = "mode";
+          on-scroll-up = "shift_up";
+          on-scroll-down = "shift_down";
+        };
+      };
+
+      battery = {
+        states = { warning = 30; critical = 15; };
+        format = "{icon} {capacity}%";
+        format-charging = "󰂄 {capacity}%";
+        format-plugged = "󰚥 {capacity}%";
+        format-icons = [ "󰁺" "󰁼" "󰁾" "󰂀" "󰂂" "󰁹" ];
+        tooltip-format = "{timeTo}\n{power}W draw";
+        on-click = popup "battery" "${pkgs.batmon}/bin/batmon";
+      };
+
       "custom/wpm" = {
         exec = "${wpmCounter}";
         return-type = "json";
         tooltip = false;
-      };
-
-      # VPN: shown when connected, hover for details, click for full status
-      "custom/vpn" = {
-        exec = "${vpnStatus}";
-        return-type = "json";
-        interval = 5;
-        on-click = popup "vpn" "${vpnInfo}";
       };
 
       "custom/gpu" = {
@@ -308,10 +305,10 @@ in
       };
 
       memory = {
-        interval = 5;
         format = "󰍛 {percentage}%";
-        tooltip-format = "{used:0.1f} / {total:0.1f} GiB used";
-        on-click = popup "system" "btop";
+        interval = 5;
+        tooltip-format = "{used:0.1f} GiB / {total:0.1f} GiB used";
+        on-click = popup "memory" "btop";
       };
 
       power-profiles-daemon = {
@@ -325,66 +322,36 @@ in
         };
       };
 
-      # Hover: month calendar. Scroll: change month. Right-click: year view
-      clock = {
-        format = "{:%a %b %d  %I:%M %p}";
-        tooltip-format = "<tt><small>{calendar}</small></tt>";
-        calendar = {
-          mode = "month";
-          format = {
-            months   = "<span color='#${colors.base0D}'><b>{}</b></span>";
-            weekdays = "<span color='#${colors.base0C}'><b>{}</b></span>";
-            today    = "<span color='#${colors.base0A}'><b><u>{}</u></b></span>";
-          };
-        };
-        actions = {
-          on-click-right = "mode";
-          on-scroll-up = "shift_up";
-          on-scroll-down = "shift_down";
-        };
-      };
-
-      pulseaudio = {
-        format = "{icon} {volume}%";
-        format-muted = "󰝟";
-        format-icons.default = [ "󰕿" "󰖀" "󰕾" ];
-        on-click = popup "audio" "${pkgs.wiremix}/bin/wiremix";
-        on-click-right = "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle";
+      "custom/vpn" = {
+        exec = "${vpnStatus}";
+        return-type = "json";
+        interval = 5;
+        on-click = popup "vpn" "${vpnInfo}";
       };
 
       network = {
         interval = 2;
         format-wifi = "󰖩 {essid}";
-        format-ethernet = "󰈀";
+        format-ethernet = "󰈀 Wired";
         format-disconnected = "󰖪";
-        tooltip-format-wifi = "{essid} ({signalStrength}%)\n{ipaddr}\n⇣ {bandwidthDownBytes}  ⇡ {bandwidthUpBytes}";
-        tooltip-format-ethernet = "{ifname}\n{ipaddr}\n⇣ {bandwidthDownBytes}  ⇡ {bandwidthUpBytes}";
+        tooltip-format-wifi = "{essid} ({signalStrength}%)\n󰇚 {bandwidthDownBytes}  󰕒 {bandwidthUpBytes}";
+        tooltip-format-ethernet = "{ifname}\n󰇚 {bandwidthDownBytes}  󰕒 {bandwidthUpBytes}";
         on-click = popup "network" "${nmtuiThemed}";
-      };
-
-      battery = {
-        format = "{icon} {capacity}%";
-        format-charging = "󰂄 {capacity}%";
-        format-icons = [ "󰁺" "󰁼" "󰁾" "󰂀" "󰁹" ];
-        states = { warning = 25; critical = 10; };
-        tooltip-format = "{timeTo}\n{power}W draw";
-        on-click = popup "battery" "${pkgs.batmon}/bin/batmon";
       };
 
       tray.spacing = 8;
 
-      # Notification center: left-click opens panel, right-click toggles Do Not Disturb
       "custom/notification" = {
         tooltip = false;
         format = "{icon}";
         format-icons = {
-          notification = "󰂚<span foreground='#${config.lib.stylix.colors.base08}'><sup></sup></span>";
+          notification = "󰂚<span foreground='#${c.base08}'><sup></sup></span>";
           none = "󰂚";
-          dnd-notification = "󰂛<span foreground='#${config.lib.stylix.colors.base08}'><sup></sup></span>";
+          dnd-notification = "󰂛<span foreground='#${c.base08}'><sup></sup></span>";
           dnd-none = "󰂛";
-          inhibited-notification = "󰂚<span foreground='#${config.lib.stylix.colors.base08}'><sup></sup></span>";
+          inhibited-notification = "󰂚<span foreground='#${c.base08}'><sup></sup></span>";
           inhibited-none = "󰂚";
-          dnd-inhibited-notification = "󰂛<span foreground='#${config.lib.stylix.colors.base08}'><sup></sup></span>";
+          dnd-inhibited-notification = "󰂛<span foreground='#${c.base08}'><sup></sup></span>";
           dnd-inhibited-none = "󰂛";
         };
         return-type = "json";
@@ -395,7 +362,6 @@ in
         restart-interval = 1;
       };
 
-      # Power menu
       "custom/power" = {
         format = "󰐥";
         tooltip = false;
@@ -404,78 +370,60 @@ in
     };
 
     style = ''
+      * {
+        font-family: "${font}";
+        font-size: 14px;
+        border: none;
+        min-height: 0;
+      }
+
       window#waybar {
-        background: transparent;
-      }
-
-      /* The floating pill */
-      window#waybar > box {
-        background: alpha(@base00, 0.8);
+        background: alpha(#${c.base00}, 0.8);
         border-radius: 12px;
-        padding: 0 6px;
+        color: #${c.base05};
       }
 
-      /* Workspaces */
       #workspaces button {
-        color: @base04;
-        background: transparent;
-        border-radius: 8px;
+        color: #${c.base04};
         padding: 0 8px;
-        box-shadow: none;
+        border-radius: 8px;
+        background: transparent;
       }
-      #workspaces button.active {
-        color: @base00;
-        background: @base0D;
-      }
-      #workspaces button:hover {
-        background: alpha(@base02, 0.8);
-      }
+      #workspaces button.active { color: #${c.base00}; background: #${c.base0D}; }
+      #workspaces button:hover { background: #${c.base02}; color: #${c.base06}; }
 
-      /* Shared spacing */
-      #clock, #pulseaudio, #network, #battery, #tray,
-      #power-profiles-daemon, #custom-gpu, #memory,
-      #custom-notification, #custom-power, #custom-cava,
-      #custom-wpm, #custom-vpn {
+      #custom-cava, #pulseaudio, #clock, #battery, #custom-wpm,
+      #custom-gpu, #memory, #power-profiles-daemon, #custom-vpn,
+      #network, #tray, #custom-notification, #custom-power {
         padding: 0 10px;
       }
 
-      /* Middle */
-      #custom-cava       { letter-spacing: 1px; }   /* thin gaps between bars */
-      #pulseaudio        { color: @base0C; }   /* frost cyan */
-      #pulseaudio.muted  { color: @base03; }   /* dim when muted */
-      #clock             { color: @base06; font-weight: bold; }
-      #battery           { color: @base0B; }   /* green */
-      #battery.warning   { color: @base0A; }   /* yellow under 25% */
-      #battery.critical  { color: @base08; }   /* red under 10% */
-      #custom-wpm        { color: @base0A; }   /* yellow */
+      #custom-cava         { letter-spacing: 1px; }
+      #pulseaudio          { color: #${c.base0C}; }
+      #clock               { color: #${c.base06}; font-weight: bold; }
+      #battery             { color: #${c.base0B}; }
+      #battery.warning     { color: #${c.base0A}; }
+      #battery.critical    { color: #${c.base08}; }
+      #custom-wpm          { color: #${c.base0A}; }
+      #custom-gpu          { color: #${c.base09}; }
+      #memory              { color: #${c.base0E}; }
+      #custom-vpn          { color: #${c.base0B}; }
+      #network             { color: #${c.base0D}; }
+      #custom-notification { color: #${c.base0C}; }
+      #custom-power        { color: #${c.base08}; }
 
-      /* Right */
-      #custom-gpu        { color: @base09; }   /* orange */
-      #memory            { color: @base0E; }   /* purple */
-      #custom-vpn        { color: @base0B; }   /* green (only shown when connected) */
-      #network           { color: @base0D; }   /* blue */
-      #network.disconnected { color: @base08; }
-      #custom-notification  { color: @base0C; }
-      #custom-power      { color: @base08; }   /* red */
+      #power-profiles-daemon.performance { color: #${c.base08}; }
+      #power-profiles-daemon.balanced    { color: #${c.base0D}; }
+      #power-profiles-daemon.power-saver { color: #${c.base0B}; }
 
-      /* Power profile changes colour with the mode */
-      #power-profiles-daemon.performance { color: @base08; }
-      #power-profiles-daemon.balanced    { color: @base0A; }
-      #power-profiles-daemon.power-saver { color: @base0B; }
-
-      /* Hover tooltips */
       tooltip {
-        background: alpha(@base00, 0.95);
-        border: 1px solid alpha(@base0D, 0.6);
+        background: alpha(#${c.base00}, 0.95);
+        border: 1px solid #${c.base0D};
         border-radius: 10px;
       }
-      tooltip label {
-        color: @base05;
-        padding: 4px 6px;
-      }
+      tooltip label { color: #${c.base05}; }
     '';
   };
 
-  # Keep Stylix's colours, drop its solid default styling
   stylix.targets.waybar.addCss = false;
 }

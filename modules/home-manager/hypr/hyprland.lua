@@ -42,6 +42,7 @@ hl.on("hyprland.start", function ()
 end)
 
 
+
 -------------------------------
 ---- ENVIRONMENT VARIABLES ----
 -------------------------------
@@ -272,6 +273,10 @@ hl.bind(mainMod .. " + down",  hl.dsp.focus({ direction = "down" }))
 -- Fullscreen Toggle
 hl.bind("F11", hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" }))
 
+-- Brightness
+hl.bind("XF86MonBrightnessUp",   hl.dsp.exec_cmd("brightnessctl set 5%+"))
+hl.bind("XF86MonBrightnessDown", hl.dsp.exec_cmd("brightnessctl set 5%- -n 1"))
+
 -- Select area to SS
 hl.bind("Print", hl.dsp.exec_cmd('grim -g "$(slurp)" - | wl-copy'))
 -- Whole screen SS
@@ -315,6 +320,9 @@ hl.bind("XF86AudioPrev",  hl.dsp.exec_cmd("playerctl previous"),   { locked = tr
 --------------------------------
 ---- WINDOWS AND WORKSPACES ----
 --------------------------------
+---
+hl.bind(mainMod .. " + SHIFT + X", hl.dsp.exec_cmd("screensaver-launch"))
+hl.window_rule({ name = "screensaver", match = { class = "screensaver" }, fullscreen = true, opacity = "1.0 1.0" })
 
 -- See https://wiki.hypr.land/Configuring/Basics/Window-Rules/
 -- and https://wiki.hypr.land/Configuring/Basics/Workspace-Rules/
@@ -371,6 +379,7 @@ hl.window_rule({
     size  = "1000 650",
     move  = "monitor_w-window_w-15 55",
 })
+hl.window_rule({ name = "media-popup", match = { class = "waybar-popup-media" }, size = "760 360" })
 
 -- Frosted blur behind the launcher
 hl.layer_rule({

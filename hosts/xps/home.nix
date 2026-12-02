@@ -1,9 +1,8 @@
-{ config, pkgs, ... }:
+{ config, lib, pkgs, ... }:
 
 {
   imports = [ 
     ../../modules/home-manager/hyprland.nix
-    ../../modules/home-manager/mako.nix 
     ../../modules/home-manager/waybar.nix
     ../../modules/home-manager/swaync.nix
     ../../modules/home-manager/terminal.nix
@@ -27,16 +26,28 @@
     prismlauncher
     bitwarden-desktop
     ungoogled-chromium
+    godot
   ];
 
   xdg.desktopEntries.google-messages = {
     name = "Messages";
     exec = "chromium --app=https://messages.google.com/web --class=google-messages";
-    icon = "google-messages";
+    icon = "internet-chat";
     categories = [ "Network" "Chat" ];
   };
 
- programs.vscodium.enable = true;
+  xdg.desktopEntries."org.godotengine.Godot${lib.versions.majorMinor pkgs.godot.version}" = {
+    name = "Godot Engine";
+    exec = "${pkgs.godot}/bin/godot --display-driver wayland %f";
+    icon = "godot";
+    categories = [ "Development" "IDE" ];
+    mimeType = [ "application/x-godot-project" ];
+  };
+
+  programs.vscode = {
+    enable = true;
+    package = pkgs.vscode.fhsWithPackages (ps: with ps; [ openssl ]);
+  };
 
    # Standard home folders (Documents, Pictures, etc.)
   xdg.userDirs = {
@@ -45,6 +56,16 @@
     desktop = null;       # not used on Hyprland
     publicShare = null;
     templates = null;
+  };
+
+  xdg.mimeApps.defaultApplications = {
+    "application/zip" = "org.gnome.FileRoller.desktop";
+    "application/x-7z-compressed" = "org.gnome.FileRoller.desktop";
+    "application/x-tar" = "org.gnome.FileRoller.desktop";
+    "application/gzip" = "org.gnome.FileRoller.desktop";
+    "application/x-compressed-tar" = "org.gnome.FileRoller.desktop";
+    "application/x-xz-compressed-tar" = "org.gnome.FileRoller.desktop";
+    "application/vnd.rar" = "org.gnome.FileRoller.desktop";
   };
 
   # Home Manager is pretty good at managing dotfiles. The primary way to manage
